@@ -1,11 +1,15 @@
-"""Estimate the effect of the experimental email mix on purchases."""
+"""Measure what the Hillstrom emails caused and whether targeting beats random choice.
+
+Run from the repository root:  python -m src.analysis
+Every number in the README, notebook, charts and app comes from the CSV files written here.
+"""
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.preprocessing import StandardScaler
 from sklift.datasets import fetch_hillstrom
 from sklift.metrics import qini_auc_score
@@ -13,89 +17,194 @@ from sklift.metrics import qini_auc_score
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "reports"
 SEED = 42
+CONTROL, MENS, WOMENS = "No E-Mail", "Mens E-Mail", "Womens E-Mail"
+RANKERS = ["Response model", "Uplift logistic", "Uplift forest", "Uplift on visits"]
+BINS = 20  # coverage is evaluated in steps of 5%
 
 
 def load():
-    x, y, group = fetch_hillstrom(target_col="conversion",
-                                 data_home=str(ROOT / "data"), return_X_y_t=True)
-    assert len(x) == 64000 and set(y) == {0, 1}
-    assert set(group) == {"No E-Mail", "Mens E-Mail", "Womens E-Mail"}
+    data = fetch_hillstrom(target_col="all", data_home=str(ROOT / "data"))
+    x, outcomes, group = data.data, data.target, data.treatment.to_numpy()
+    assert len(x) == 64000 and set(group) == {CONTROL, MENS, WOMENS}
     assert not x.isna().any().any()
-    assert not set(x).intersection({"visit", "conversion", "segment", "spend"})
-    return pd.get_dummies(x, dtype=float), y.to_numpy(), group.to_numpy()
+    assert not set(x) & {"visit", "conversion", "segment", "spend"}  # no leakage
+    return x, outcomes, group
 
 
 def balance(x, group):
-    control = x[group == "No E-Mail"]
+    """Standardized mean difference of each email arm against control."""
+    control = x[group == CONTROL]
     result = {}
-    for arm in sorted(set(group) - {"No E-Mail"}):
+    for arm in sorted(set(group) - {CONTROL}):
         sample = x[group == arm]
         scale = np.sqrt((sample.var() + control.var()) / 2)
         result[arm] = (sample.mean() - control.mean()) / scale
     return pd.DataFrame(result)
 
 
-def scores(x, y, t, train, test):
+def difference(a, b):
+    """Difference in means with a 95% normal interval (unequal variances)."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    diff = a.mean() - b.mean()
+    margin = 1.96 * np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
+    return diff, diff - margin, diff + margin
+
+
+def arm_effects(outcomes, group):
+    emailed = group != CONTROL
+    comparisons = {
+        "Any email vs none": (emailed, ~emailed),
+        "Men's vs none": (group == MENS, ~emailed),
+        "Women's vs none": (group == WOMENS, ~emailed),
+        "Men's vs women's": (group == MENS, group == WOMENS),
+    }
+    rows = [[name, outcome, *difference(outcomes[outcome][a], outcomes[outcome][b])]
+            for name, (a, b) in comparisons.items()
+            for outcome in ["visit", "conversion", "spend"]]
+    return pd.DataFrame(rows, columns=["comparison", "outcome", "effect", "low", "high"])
+
+
+def segment_effects(x, purchase, group):
+    """Purchase effect of each email by what the customer bought in the past year."""
+    past = np.select([(x.mens == 1) & (x.womens == 1), x.mens == 1],
+                     ["Both", "Men's only"], "Women's only")
+    rows = []
+    for segment in ["Men's only", "Women's only", "Both"]:
+        s = past == segment
+        for name, a, b in [("Men's vs none", MENS, CONTROL),
+                           ("Women's vs none", WOMENS, CONTROL),
+                           ("Men's vs women's", MENS, WOMENS)]:
+            rows.append([segment, int(s.sum()), name,
+                         *difference(purchase[s & (group == a)], purchase[s & (group == b)])])
+    return pd.DataFrame(rows, columns=["past_purchases", "customers", "comparison",
+                                       "effect", "low", "high"])
+
+
+def fit_scores(x, purchase, visit, t, train, test):
+    """Train on `train`, return each ranker's score for `test`. High score = email first."""
     scaler = StandardScaler().fit(x.iloc[train])
     z = scaler.transform(x)
-    for name, constructor in [
-        ("Logistic", lambda: LogisticRegression(max_iter=500)),
-        ("Forest", lambda: RandomForestClassifier(
-            n_estimators=200, min_samples_leaf=150, n_jobs=2, random_state=SEED)),
-    ]:
-        probs = []
-        for arm in [0, 1]:
-            idx = train[t[train] == arm]
-            model = constructor().fit(z[idx], y[idx])
-            probs.append(model.predict_proba(z[test])[:, 1])
-        yield name, probs[1] - probs[0]
+
+    def predict(model, y, arm):
+        rows = train[t[train] == arm]
+        return model.fit(z[rows], y[rows]).predict_proba(z[test])[:, 1]
+
+    def logistic():
+        return LogisticRegression(max_iter=500)
+
+    def forest():
+        return RandomForestClassifier(n_estimators=200, min_samples_leaf=150,
+                                      n_jobs=1, random_state=SEED)
+
+    buys_if_emailed = predict(logistic(), purchase, 1)
+    return pd.DataFrame({
+        "Response model": buys_if_emailed,
+        "Uplift logistic": buys_if_emailed - predict(logistic(), purchase, 0),
+        "Uplift forest": predict(forest(), purchase, 1) - predict(forest(), purchase, 0),
+        "Uplift on visits": predict(logistic(), visit, 1) - predict(logistic(), visit, 0),
+    }, index=test)
 
 
-def effect(y, t, rng, reps=2000):
-    # Resampling binary observations within each arm gives binomial counts.
-    rates, samples = [], []
-    for arm in [0, 1]:
-        a = y[t == arm]
-        rates.append(a.mean())
-        samples.append(rng.binomial(len(a), rates[-1], reps) / len(a))
-    return (rates[1] - rates[0], *np.quantile(samples[1] - samples[0], [.025, .975]))
+def cross_fit(x, purchase, visit, t):
+    """Score every customer with models that never saw that customer (5 folds).
+
+    Scores become within-fold percentile ranks because each fold has its own models.
+    """
+    folds = StratifiedKFold(5, shuffle=True, random_state=SEED)
+    parts = [fit_scores(x, purchase, visit, t, train, test).rank(pct=True, method="first")
+             for train, test in folds.split(x, 2 * t + purchase)]
+    return pd.concat(parts).sort_index()
 
 
-def policy(y, t, s, pct, rng):
-    n = round(len(y) * pct / 100)
-    idx = np.argsort(-s, kind="stable")[:n]
-    return effect(y[idx], t[idx], rng)
+def qini(y, t, score, reps=300):
+    """Normalized Qini (0 = random order) with a customer-bootstrap interval."""
+    rng = np.random.default_rng(SEED)
+    draws = []
+    for _ in range(reps):
+        b = rng.integers(len(y), size=len(y))
+        draws.append(qini_auc_score(y[b], score[b], t[b]))
+    return (qini_auc_score(y, score, t), *np.quantile(draws, [.025, .975]))
+
+
+def policy_curve(y, t, score, reps=2000):
+    """Effect among the top 5%, 10%, ... 100% of customers, and the gap to random choice.
+
+    Customers are resampled while the ranking stays fixed. Only four counts per 5% bin
+    matter (emailed or not, bought or not), so a multinomial draw of those counts is the
+    same as resampling 64,000 rows, only faster.
+    """
+    order = np.argsort(-score, kind="stable")
+    bins = np.empty(len(y), int)
+    bins[order] = np.arange(len(y)) * BINS // len(y)
+    cells = np.bincount(bins * 4 + t * 2 + y, minlength=BINS * 4)
+    draws = np.random.default_rng(SEED).multinomial(len(y), cells / len(y), size=reps)
+
+    def effects(counts):
+        c = counts.reshape(-1, BINS, 2, 2).cumsum(axis=1)
+        rate = c[..., 1] / c.sum(axis=-1)
+        return rate[..., 1] - rate[..., 0]
+
+    point, sample = effects(cells)[0], effects(draws)
+    gap, gap_sample = point - point[-1], sample - sample[:, -1:]
+    low, high = np.quantile(sample, [.025, .975], axis=0)
+    gap_low, gap_high = np.quantile(gap_sample, [.025, .975], axis=0)
+    return pd.DataFrame({"pct": np.arange(1, BINS + 1) * 100 // BINS,
+                         "effect": point, "low": low, "high": high,
+                         "gap": gap, "gap_low": gap_low, "gap_high": gap_high})
+
+
+def customers_per_group(base_rate, lift):
+    """Customers needed in each of two groups to detect `lift` (5% two-sided, 80% power)."""
+    return int(np.ceil(2 * base_rate * (1 - base_rate) * (1.96 + 0.8416) ** 2 / lift ** 2))
 
 
 def main():
-    x, y, group = load()
-    t = (group != "No E-Mail").astype(int)
-    rng = np.random.default_rng(SEED)
+    raw, outcomes, group = load()
+    x = pd.get_dummies(raw, dtype=float)
+    purchase, visit = outcomes.conversion.to_numpy(), outcomes.visit.to_numpy()
+    emailed = (group != CONTROL).astype(int)
+
     balance(x, group).to_csv(OUT / "balance.csv")
-    pd.DataFrame(dict(group=group, purchase=y)).groupby("group").purchase.agg(
-        ["size", "sum", "mean"]).to_csv(OUT / "arms.csv")
-    train, test = train_test_split(np.arange(len(y)), test_size=.3,
+    arms = outcomes.assign(group=group).groupby("group").agg(
+        customers=("conversion", "size"), purchases=("conversion", "sum"),
+        purchase_rate=("conversion", "mean"), visit_rate=("visit", "mean"),
+        spend_per_customer=("spend", "mean"))
+    arms.to_csv(OUT / "arms.csv")
+    effects = arm_effects(outcomes, group)
+    effects.to_csv(OUT / "arm_effects.csv", index=False)
+    segment_effects(raw, purchase, group).to_csv(OUT / "segments.csv", index=False)
+
+    # The original 70/30 split, kept so the first published result stays traceable.
+    train, test = train_test_split(np.arange(len(x)), test_size=.3,
                                    stratify=group, random_state=SEED)
-    predictions = dict(scores(x, y, t, train, test))
-    cols = ["effect", "low", "high"]
-    rows = [["All", 100, *effect(y, t, rng)]]
-    y, t = y[test], t[test]
-    metrics = []
-    random = effect(y, t, rng)
-    for name, s in predictions.items():
-        values = []
-        for _ in range(300):
-            b = rng.integers(len(y), size=len(y))
-            values.append(qini_auc_score(y[b], s[b], t[b]))
-        metrics.append([name, qini_auc_score(y, s, t), *np.quantile(values, [.025, .975])])
-        for pct in range(5, 101, 5):
-            rows.append([name, pct, *(policy(y, t, s, pct, rng) if pct < 100 else random)])
-    rows.append(["Random", 100, *random])
-    pd.DataFrame(rows, columns=["model", "pct", *cols]).to_csv(
-        OUT / "effects.csv", index=False)
-    pd.DataFrame(metrics, columns=["model", "qini", "low", "high"]).to_csv(
-        OUT / "qini.csv", index=False)
-    pd.DataFrame(predictions, index=test).rename_axis("row_id").to_csv(OUT / "scores.csv")
+    holdout = fit_scores(x, purchase, visit, emailed, train, test)
+    metrics = [["70/30 holdout", "Any email", name,
+                *qini(purchase[test], emailed[test], holdout[name].to_numpy())]
+               for name in RANKERS]
+
+    curves = []
+    for contrast, arms_used in {"Any email": [MENS, WOMENS], "Men's email": [MENS],
+                                "Women's email": [WOMENS]}.items():
+        keep = np.isin(group, [CONTROL, *arms_used])
+        y, v, t = purchase[keep], visit[keep], emailed[keep]
+        ranks = cross_fit(x[keep].reset_index(drop=True), y, v, t)
+        for name in RANKERS:
+            score = ranks[name].to_numpy()
+            metrics.append(["5-fold cross-fit", contrast, name, *qini(y, t, score)])
+            curves.append(policy_curve(y, t, score).assign(contrast=contrast, ranker=name))
+    pd.DataFrame(metrics, columns=["design", "contrast", "ranker", "qini", "low", "high"]
+                 ).to_csv(OUT / "qini.csv", index=False)
+    pd.concat(curves).set_index(["contrast", "ranker"]).to_csv(OUT / "policy.csv")
+
+    # Size of a follow-up test: targeted 30% against random 30%, whole audience compared.
+    # Assumes targeting makes the emails 1.5x as effective as sending them at random.
+    effect = effects.query("comparison == 'Any email vs none' and outcome == 'conversion'"
+                           ).effect.item()
+    base = arms.loc[CONTROL, "purchase_rate"] + .3 * effect
+    lift = .3 * .5 * effect
+    pd.DataFrame([[.3, 1.5, base, lift, customers_per_group(base, lift)]],
+                 columns=["coverage", "effect_multiple", "base_rate", "lift",
+                          "customers_per_group"]).to_csv(OUT / "next_test.csv", index=False)
 
 
 if __name__ == "__main__":

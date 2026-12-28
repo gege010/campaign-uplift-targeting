@@ -1,7 +1,10 @@
-scikit-uplift==0.5.1
 streamlit==1.45.1
-pytest==8.3.5
+scikit-uplift==0.5.1
 scikit-learn==1.6.1
 numpy==1.26.4
 pandas==2.2.3
 pyarrow==18.1.0
+matplotlib==3.11.2
+nbconvert==7.16.6
+ipykernel==6.29.5
+pytest==8.3.5
