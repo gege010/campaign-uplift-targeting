@@ -7,7 +7,10 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -18,4 +21,4 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m pytest -q
       - run: python -m src.charts
-      - run: python -m nbconvert --execute --to notebook --output-dir /tmp notebooks/hillstrom.ipynb
+      - run: python -m nbconvert --execute --to notebook --output-dir build notebooks/hillstrom.ipynb
