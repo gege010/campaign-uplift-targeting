@@ -5,8 +5,9 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from src.analysis import (CONTROL, MENS, OUT, RANKERS, ROOT, WOMENS, balance,
-                          customers_per_group, difference, policy_curve, segment_effects)
+from src.analysis import (CONTROL, MENS, OUT, RANKERS, ROOT, WOMENS, balance, best_email,
+                          customers_per_group, difference, fit_scores, policy_curve,
+                          segment_effects, segment_gaps, switch_gain)
 from src.decision import break_even_cost, profit_per_1000, recommend
 
 
@@ -47,6 +48,51 @@ def test_segments_use_past_purchases():
     assert (result.query("comparison == \"Men's vs none\"").effect == 1).all()
 
 
+def test_scores_do_not_use_test_outcomes():
+    # Changing every outcome in the test fold must leave its scores untouched.
+    rng = np.random.default_rng(0)
+    x = pd.DataFrame(rng.normal(size=(1200, 3)))
+    t, y, visit = rng.integers(2, size=(3, 1200))
+    train, test = np.arange(900), np.arange(900, 1200)
+    before = fit_scores(x, y, visit, t, train, test)
+    y[test], visit[test] = 1 - y[test], 1 - visit[test]
+    pd.testing.assert_frame_equal(before, fit_scores(x, y, visit, t, train, test))
+
+
+def test_segment_gap_compares_a_segment_with_everyone_else():
+    # The men's email adds 0.5 for past men's buyers and nothing for the others.
+    x = pd.DataFrame({"mens": np.repeat([1, 0], 1200), "womens": np.repeat([0, 1], 1200)})
+    x.loc[::4, ["mens", "womens"]] = 1  # a few customers bought both, also with no effect
+    group = np.tile(np.repeat([CONTROL, MENS, WOMENS], 400), 2)
+    works = (x.mens == 1) & (x.womens == 0) & (group == MENS)
+    y = (works & (np.arange(2400) // 4 % 2 == 0)).astype(int).to_numpy()
+    gaps = segment_gaps(x, y, group).set_index(["past_purchases", "comparison"])
+    row = gaps.loc[("Men's only", "Men's vs none")]
+    assert row.gap == pytest.approx(.5) and row.clears_six
+    assert gaps.loc[("Men's only", "Women's vs none")].gap == 0
+
+
+def test_switch_gain_counts_only_switched_customers():
+    group = np.array([MENS, MENS, WOMENS, WOMENS] * 2)
+    purchase = np.array([0, 0, 1, 1, 1, 1, 0, 0])  # women's email wins in the first half only
+    first_half = np.arange(8) < 4
+    assert switch_gain(purchase, group, first_half)[:2] == (.5, .5)
+    assert switch_gain(purchase, group, ~first_half)[:2] == (.5, -.5)
+
+
+def test_best_email_finds_a_planted_preference():
+    # Past women's buyers respond only to the women's email, the others only to the men's.
+    rng = np.random.default_rng(0)
+    womens = rng.integers(2, size=6000)
+    x = pd.DataFrame({"mens": 1 - womens, "womens": womens})
+    group = rng.choice([CONTROL, MENS, WOMENS], 6000)
+    fits = np.where(womens == 1, group == WOMENS, group == MENS)
+    purchase = (rng.random(6000) < np.where(fits, .5, .1)).astype(int)
+    result = best_email(x, purchase, purchase, group)
+    assert (result.low > .1).all()
+    assert np.allclose(result.womens_share, womens.mean())
+
+
 def test_sample_size_matches_textbook_example():
     # 5% vs 6%, using the 5% variance in both groups: 2 * .0475 * 7.85 / .0001
     assert customers_per_group(.05, .01) == pytest.approx(7457, abs=3)
@@ -84,6 +130,9 @@ def test_reports_are_complete_and_consistent():
                                  ("Women's email", "Women's vs none")]:
         full = policy.query("contrast == @contrast and pct == 100").effect
         assert np.allclose(full, effects[comparison])
+    main = read("qini").query("design == '5-fold cross-fit'").set_index(["contrast", "ranker"])
+    first = read("stability").query("split == 42").set_index(["contrast", "ranker"])
+    assert np.allclose(main.qini, first.qini[main.index])
     assert read("segments").groupby("past_purchases").customers.first().sum() == 64000
 
 
@@ -117,6 +166,24 @@ def readme_numbers():
     row = top.iloc[0]
     yield (f"{300 * row.gap:+.2f} purchases per 1,000 customers "
            f"({300 * row.gap_low:+.2f} to {300 * row.gap_high:+.2f})")
+    effect = effects.loc[("Men's vs none", "conversion")]
+    yield (f"${break_even_cost(effect.low, 30):.3f} to ${break_even_cost(effect.high, 30):.3f}")
+    order = (arms.spend_per_customer * arms.customers).sum() / arms.purchases.sum()
+    yield f"${order:.0f}"
+    yield f"{30 / order:.0%}"
+    gaps = read("segment_gaps").set_index(["past_purchases", "comparison"])
+    assert gaps.index[gaps.clears_six].tolist() == [("Men's only", "Women's vs none")]
+    for key in [("Men's only", "Women's vs none"), ("Both", MENS_VS_NONE)]:
+        row = gaps.loc[key]
+        yield f"{row.gap * 100:+.2f} pp ({row.low * 100:+.2f} to {row.high * 100:+.2f})"
+    best = read("best_email")
+    for row in best[best.split == 42].itertuples():
+        yield (f"{row.womens_share:.0%} | {row.gain * 1000:+.2f} "
+               f"({row.low * 1000:+.2f} to {row.high * 1000:+.2f})")
+    assert (best.low < 0).all() and (best.high > 0).all()  # no rule wins on any split
+    splits = read("stability").groupby("contrast").qini.agg(["min", "max"])
+    for contrast in ["Men's email", "Women's email"]:
+        yield f"{splits['min'][contrast]:.3f} to {splits['max'][contrast]:.3f}"
     yield f"{round(read('next_test').customers_per_group.item(), -3):,}"
     yield f"{read('balance').set_index('Unnamed: 0').abs().max().max():.3f}"
 
@@ -130,6 +197,18 @@ def test_readme_numbers_match_reports():
     text = " ".join(text.split())
     missing = [n for n in readme_numbers() if n not in text]
     assert not missing
+
+
+def test_indonesian_readme_matches_reports():
+    text = (ROOT / "README.id.md").read_text(encoding="utf-8").replace(",", ".")
+    effects = read("arm_effects").query("outcome == 'conversion'").set_index("comparison")
+    rows = [effects.loc[MENS_VS_NONE], effects.loc["Women's vs none"],
+            read("segments").set_index(["past_purchases", "comparison"])
+            .loc[("Men's only", "Women's vs none")]]
+    for row in rows:
+        for value in (row.effect, row.low, row.high):
+            assert f"{value * 100:.2f}" in text
+    assert f"${break_even_cost(rows[0].effect, 30):.3f}" in text
 
 
 def test_app_changes_its_recommendation():

@@ -10,6 +10,7 @@ Proyek ini memakai eksperimen acak pada 64.000 pelanggan untuk menentukan email 
 
 - Email pria menaikkan tingkat pembelian dua minggu sebesar 0,68 poin persentase (interval 95%: 0,50 sampai 0,86). Email wanita menaikkannya 0,31 poin (0,15 sampai 0,47).
 - Untuk email pria, belum ada model yang terbukti lebih baik daripada pilihan acak.
+- Memilih email yang berbeda untuk tiap pelanggan juga belum terbukti lebih baik daripada mengirim email pria ke semua orang. Tiga aturan sudah dicoba.
 - Email wanita tidak menunjukkan dampak yang jelas pada pelanggan yang hanya pernah membeli produk pria: 0,06 poin (-0,15 sampai 0,28). Pola ini perlu diuji ulang.
 - Dengan asumsi margin $30 per pembelian, email pria impas pada biaya $0,204 per email. Margin dan biaya tidak ada di dataset.
 

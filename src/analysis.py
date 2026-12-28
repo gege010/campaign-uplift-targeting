@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from joblib import Parallel, delayed
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold, train_test_split
@@ -19,6 +20,7 @@ OUT = ROOT / "reports"
 SEED = 42
 CONTROL, MENS, WOMENS = "No E-Mail", "Mens E-Mail", "Womens E-Mail"
 RANKERS = ["Response model", "Uplift logistic", "Uplift forest", "Uplift on visits"]
+SPLITS = range(SEED, SEED + 6)  # fold splits compared in the stability check
 BINS = 20  # coverage is evaluated in steps of 5%
 
 
@@ -64,10 +66,14 @@ def arm_effects(outcomes, group):
     return pd.DataFrame(rows, columns=["comparison", "outcome", "effect", "low", "high"])
 
 
+def past_purchases(x):
+    return np.select([(x.mens == 1) & (x.womens == 1), x.mens == 1],
+                     ["Both", "Men's only"], "Women's only")
+
+
 def segment_effects(x, purchase, group):
     """Purchase effect of each email by what the customer bought in the past year."""
-    past = np.select([(x.mens == 1) & (x.womens == 1), x.mens == 1],
-                     ["Both", "Men's only"], "Women's only")
+    past = past_purchases(x)
     rows = []
     for segment in ["Men's only", "Women's only", "Both"]:
         s = past == segment
@@ -78,6 +84,30 @@ def segment_effects(x, purchase, group):
                          *difference(purchase[s & (group == a)], purchase[s & (group == b)])])
     return pd.DataFrame(rows, columns=["past_purchases", "customers", "comparison",
                                        "effect", "low", "high"])
+
+
+def segment_gaps(x, purchase, group):
+    """Is an email's effect in one segment different from its effect on everyone else?
+
+    One interval above zero and another touching zero does not show that two segments
+    differ. This compares them directly. `clears_six` uses a wider interval (Bonferroni,
+    z = 2.638) because six gaps are examined at once.
+    """
+    past = past_purchases(x)
+    rows = []
+    for name, arm in [("Men's vs none", MENS), ("Women's vs none", WOMENS)]:
+        for segment in ["Men's only", "Women's only", "Both"]:
+            effect, half = [], []
+            for s in [past == segment, past != segment]:
+                e, _, high = difference(purchase[s & (group == arm)],
+                                        purchase[s & (group == CONTROL)])
+                effect.append(e)
+                half.append(high - e)
+            gap, margin = effect[0] - effect[1], np.hypot(*half)
+            rows.append([segment, name, gap, gap - margin, gap + margin,
+                         abs(gap) > margin * 2.638 / 1.96])
+    return pd.DataFrame(rows, columns=["past_purchases", "comparison", "gap", "low", "high",
+                                       "clears_six"])
 
 
 def fit_scores(x, purchase, visit, t, train, test):
@@ -105,12 +135,12 @@ def fit_scores(x, purchase, visit, t, train, test):
     }, index=test)
 
 
-def cross_fit(x, purchase, visit, t):
+def cross_fit(x, purchase, visit, t, seed=SEED):
     """Score every customer with models that never saw that customer (5 folds).
 
     Scores become within-fold percentile ranks because each fold has its own models.
     """
-    folds = StratifiedKFold(5, shuffle=True, random_state=SEED)
+    folds = StratifiedKFold(5, shuffle=True, random_state=seed)
     parts = [fit_scores(x, purchase, visit, t, train, test).rank(pct=True, method="first")
              for train, test in folds.split(x, 2 * t + purchase)]
     return pd.concat(parts).sort_index()
@@ -153,9 +183,57 @@ def policy_curve(y, t, score, reps=2000):
                          "gap": gap, "gap_low": gap_low, "gap_high": gap_high})
 
 
+def switch_gain(purchase, group, womens_better):
+    """Purchases per customer gained by sending the women's email to some customers
+    instead of sending the men's email to everyone.
+
+    Only switched customers can change the result, and within them the two emails were
+    randomized. So the gain is their share times women's minus men's purchase rate.
+    """
+    share = womens_better.mean()
+    result = difference(purchase[womens_better & (group == WOMENS)],
+                        purchase[womens_better & (group == MENS)])
+    return share, *(share * value for value in result)
+
+
+def best_email(x, purchase, visit, group, seed=SEED):
+    """Three rules that choose one of the two emails for each customer."""
+    z = pd.get_dummies(x, dtype=float).to_numpy()
+    arm = np.select([group == MENS, group == WOMENS], [1, 2], 0)
+    rules = {"Match past purchases": (x.mens == 0).to_numpy()}
+    folds = StratifiedKFold(5, shuffle=True, random_state=seed)
+    for name, y in [("Purchase model", purchase), ("Visit model", visit)]:
+        womens_better = np.zeros(len(y), bool)
+        for train, test in folds.split(z, 2 * arm + purchase):
+            scaler = StandardScaler().fit(z[train])
+            chance = {}
+            for a in (1, 2):
+                rows = train[arm[train] == a]
+                model = LogisticRegression(max_iter=500).fit(scaler.transform(z[rows]), y[rows])
+                chance[a] = model.predict_proba(scaler.transform(z[test]))[:, 1]
+            womens_better[test] = chance[2] > chance[1]
+        rules[name] = womens_better
+    rows = [[name, *switch_gain(purchase, group, chosen)] for name, chosen in rules.items()]
+    return pd.DataFrame(rows, columns=["rule", "womens_share", "gain", "low", "high"])
+
+
 def customers_per_group(base_rate, lift):
     """Customers needed in each of two groups to detect `lift` (5% two-sided, 80% power)."""
     return int(np.ceil(2 * base_rate * (1 - base_rate) * (1.96 + 0.8416) ** 2 / lift ** 2))
+
+
+def evaluate(contrast, x, y, v, t, seed):
+    """Qini for one email choice and fold split; intervals and curves for the main split."""
+    ranks = cross_fit(x, y, v, t, seed)
+    stability = [[seed, contrast, name, qini_auc_score(y, ranks[name].to_numpy(), t)]
+                 for name in RANKERS]
+    metrics, curves = [], []
+    if seed == SEED:
+        for name in RANKERS:
+            score = ranks[name].to_numpy()
+            metrics.append(["5-fold cross-fit", contrast, name, *qini(y, t, score)])
+            curves.append(policy_curve(y, t, score).assign(contrast=contrast, ranker=name))
+    return stability, metrics, curves
 
 
 def main():
@@ -173,6 +251,7 @@ def main():
     effects = arm_effects(outcomes, group)
     effects.to_csv(OUT / "arm_effects.csv", index=False)
     segment_effects(raw, purchase, group).to_csv(OUT / "segments.csv", index=False)
+    segment_gaps(raw, purchase, group).to_csv(OUT / "segment_gaps.csv", index=False)
 
     # The original 70/30 split, kept so the first published result stays traceable.
     train, test = train_test_split(np.arange(len(x)), test_size=.3,
@@ -182,19 +261,25 @@ def main():
                 *qini(purchase[test], emailed[test], holdout[name].to_numpy())]
                for name in RANKERS]
 
-    curves = []
+    # Every email choice on every fold split, on all CPU cores.
+    jobs = []
     for contrast, arms_used in {"Any email": [MENS, WOMENS], "Men's email": [MENS],
                                 "Women's email": [WOMENS]}.items():
         keep = np.isin(group, [CONTROL, *arms_used])
-        y, v, t = purchase[keep], visit[keep], emailed[keep]
-        ranks = cross_fit(x[keep].reset_index(drop=True), y, v, t)
-        for name in RANKERS:
-            score = ranks[name].to_numpy()
-            metrics.append(["5-fold cross-fit", contrast, name, *qini(y, t, score)])
-            curves.append(policy_curve(y, t, score).assign(contrast=contrast, ranker=name))
+        data = x[keep].reset_index(drop=True), purchase[keep], visit[keep], emailed[keep]
+        jobs += [delayed(evaluate)(contrast, *data, seed) for seed in SPLITS]
+    stability, curves = [], []
+    for split_rows, metric_rows, curve_rows in Parallel(n_jobs=-1)(jobs):
+        stability += split_rows
+        metrics += metric_rows
+        curves += curve_rows
     pd.DataFrame(metrics, columns=["design", "contrast", "ranker", "qini", "low", "high"]
                  ).to_csv(OUT / "qini.csv", index=False)
     pd.concat(curves).set_index(["contrast", "ranker"]).to_csv(OUT / "policy.csv")
+    pd.DataFrame(stability, columns=["split", "contrast", "ranker", "qini"]
+                 ).to_csv(OUT / "stability.csv", index=False)
+    pd.concat([best_email(raw, purchase, visit, group, seed).assign(split=seed)
+               for seed in SPLITS]).to_csv(OUT / "best_email.csv", index=False)
 
     # Size of a follow-up test: targeted 30% against random 30%, whole audience compared.
     # Assumes targeting makes the emails 1.5x as effective as sending them at random.

@@ -9,7 +9,8 @@ from src.analysis import OUT, RANKERS
 
 FIGURES = OUT / "figures"
 BLUE, ORANGE, GREY, INK = "#1f5a92", "#c25a1f", "#8a929b", "#22272e"
-plt.rcParams.update({"font.size": 11, "text.color": INK, "axes.labelcolor": INK,
+plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 11,
+                     "text.color": INK, "axes.labelcolor": INK,
                      "axes.spines.top": False, "axes.spines.right": False,
                      "axes.titlelocation": "left", "axes.titleweight": "bold",
                      "savefig.dpi": 150, "savefig.bbox": "tight"})
@@ -49,6 +50,7 @@ def email_effect():
 
 def ranking_quality():
     qini = pd.read_csv(OUT / "qini.csv").query("design == '5-fold cross-fit'")
+    stability = pd.read_csv(OUT / "stability.csv")
     fig, axes = plt.subplots(1, 3, figsize=(11, 3.6), sharex=True, sharey=True)
     for ax, contrast in zip(axes, ["Men's email", "Women's email", "Any email"]):
         rows = qini[qini.contrast == contrast].set_index("ranker").loc[RANKERS]
@@ -56,13 +58,17 @@ def ranking_quality():
             color = GREY if row.low <= 0 <= row.high else BLUE
             ax.plot([row.low, row.high], [i, i], color=color, linewidth=3)
             ax.plot(row.qini, i, "o", color=color, markersize=9)
+            splits = stability[(stability.contrast == contrast) & (stability.ranker == row.Index)]
+            ax.plot(splits.qini, [i + .28] * len(splits), "|", color=color, markersize=8)
         ax.axvline(0, color=INK, linewidth=1)
         ax.set(title=contrast, yticks=range(len(RANKERS)), yticklabels=RANKERS)
         ax.grid(axis="x", alpha=.25)
     axes[0].invert_yaxis()
     axes[1].set_xlabel("Normalized Qini (0 = random order, higher is better)")
-    fig.text(.01, -.06, "Lines are 95% intervals. Grey intervals include zero: "
-             "not shown to beat random choice.", color="#59616b", fontsize=10)
+    fig.text(.01, -.1, "Lines are 95% intervals. Grey intervals include zero: "
+             "not shown to beat random choice.\nTicks repeat the "
+             "calculation with six different ways of cutting the data into folds.",
+             color="#59616b", fontsize=10)
     fig.tight_layout()
     fig.savefig(FIGURES / "ranking_quality.png")
     plt.close(fig)

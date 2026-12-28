@@ -1,0 +1,73 @@
+split,contrast,ranker,qini
+42,Any email,Response model,0.012022886802456846
+42,Any email,Uplift logistic,-0.0008528564111347092
+42,Any email,Uplift forest,-0.038585573463452476
+42,Any email,Uplift on visits,0.054091086502155085
+43,Any email,Response model,0.018194942165798072
+43,Any email,Uplift logistic,0.02591098340010322
+43,Any email,Uplift forest,0.014774750248430037
+43,Any email,Uplift on visits,0.043003603975919624
+44,Any email,Response model,0.012288534862900774
+44,Any email,Uplift logistic,-0.0006356580732944112
+44,Any email,Uplift forest,-0.0039305173219358796
+44,Any email,Uplift on visits,0.048116900051174166
+45,Any email,Response model,0.018003512670964856
+45,Any email,Uplift logistic,0.01883051681407875
+45,Any email,Uplift forest,0.005435219072650546
+45,Any email,Uplift on visits,0.052416452621241984
+46,Any email,Response model,0.020263254514146324
+46,Any email,Uplift logistic,0.02976051003990018
+46,Any email,Uplift forest,0.013946696170801569
+46,Any email,Uplift on visits,0.06234756847052834
+47,Any email,Response model,0.009638880409817325
+47,Any email,Uplift logistic,0.02096749841229233
+47,Any email,Uplift forest,-0.0060537968929513025
+47,Any email,Uplift on visits,0.05211264555068386
+42,Men's email,Response model,0.01843323310285441
+42,Men's email,Uplift logistic,-0.0671730495245563
+42,Men's email,Uplift forest,-0.003928207320857092
+42,Men's email,Uplift on visits,0.0056467322599259
+43,Men's email,Response model,0.007986799331066196
+43,Men's email,Uplift logistic,-0.06206260934020717
+43,Men's email,Uplift forest,-0.008281359357692067
+43,Men's email,Uplift on visits,0.012105254748664758
+44,Men's email,Response model,0.013143011507771866
+44,Men's email,Uplift logistic,-0.07735769990610594
+44,Men's email,Uplift forest,0.01122208231435452
+44,Men's email,Uplift on visits,-0.02308039368332067
+45,Men's email,Response model,0.02537876010594006
+45,Men's email,Uplift logistic,-0.06126772287444391
+45,Men's email,Uplift forest,0.011713069467123116
+45,Men's email,Uplift on visits,-0.010667386417422195
+46,Men's email,Response model,0.035328250324859894
+46,Men's email,Uplift logistic,-0.018899623297714052
+46,Men's email,Uplift forest,0.0026295614715383477
+46,Men's email,Uplift on visits,-0.002071281441023467
+47,Men's email,Response model,-0.00720907886015802
+47,Men's email,Uplift logistic,-0.10046030096574927
+47,Men's email,Uplift forest,-0.01976620969444205
+47,Men's email,Uplift on visits,-0.004260285977746365
+42,Women's email,Response model,0.060461871305985106
+42,Women's email,Uplift logistic,0.07715344114992471
+42,Women's email,Uplift forest,0.07125420498035294
+42,Women's email,Uplift on visits,0.09670117018785965
+43,Women's email,Response model,0.07015797095359629
+43,Women's email,Uplift logistic,0.1012159518018171
+43,Women's email,Uplift forest,0.08370031892976654
+43,Women's email,Uplift on visits,0.09321638257432631
+44,Women's email,Response model,0.05358103901921522
+44,Women's email,Uplift logistic,0.08022689553971524
+44,Women's email,Uplift forest,0.07196348043432665
+44,Women's email,Uplift on visits,0.09977382018858577
+45,Women's email,Response model,0.06876739187908974
+45,Women's email,Uplift logistic,0.09133375843257202
+45,Women's email,Uplift forest,0.07898205608808204
+45,Women's email,Uplift on visits,0.10515906802776903
+46,Women's email,Response model,0.05305221727683679
+46,Women's email,Uplift logistic,0.08344742798692402
+46,Women's email,Uplift forest,0.07410085560287259
+46,Women's email,Uplift on visits,0.09704163900418795
+47,Women's email,Response model,0.04927634955904156
+47,Women's email,Uplift logistic,0.07933117710255022
+47,Women's email,Uplift forest,0.08552769315853527
+47,Women's email,Uplift on visits,0.1085834607327885
